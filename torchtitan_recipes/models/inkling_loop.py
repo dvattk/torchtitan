@@ -15,11 +15,6 @@ Interplay paper's pretraining recipe).
     INKLING_PRETRAIN_SPEC=/path/run.json NGPU=8 \\
         MODULE=torchtitan_recipes.models.inkling_loop CONFIG=inkling_loop_pretrain \\
         ./run_train.sh --output-dir /mnt/erl/runs/inkling_loop/<run>
-
-Smoke recipes (the Qwen3 test tokenizer and c4_test, 10 steps):
-
-    NGPU=1 MODULE=torchtitan_recipes.models.inkling_loop CONFIG=inkling_loop_s \\
-        ./run_train.sh
 """
 
 import json
@@ -64,50 +59,6 @@ from torchtitan.observability.metrics import (
     TensorBoardLogger,
     WandBLogger,
 )
-from torchtitan.trainer import Trainer
-
-from torchtitan_recipes.tests.models.qwen3 import qwen3_moe_debug
-
-# The Qwen3 test tokenizer in tests/assets/tokenizer.
-_TEST_TOKENIZER_VOCAB_SIZE = 2048
-_SEQ_LEN = 2048
-
-
-def _smoke_recipe(flavor: str) -> Trainer.Config:
-    parallelism = ParallelismConfig()
-    config = qwen3_moe_debug(
-        seq_len=_SEQ_LEN, parallelism=parallelism, attn_backend="flex"
-    )
-    config.model = build_model_config(
-        flavor, parallelism=parallelism, vocab_size=_TEST_TOKENIZER_VOCAB_SIZE
-    )
-    # The model code declares no remat.recompute_needs_tensor markers, which
-    # the default (save linear outputs) policy needs; recompute each layer.
-    config.activation_remat = FullActivationRematConfig()
-    return config
-
-
-def inkling_loop_debug() -> Trainer.Config:
-    return _smoke_recipe("debugmodel")
-
-
-def inkling_loop_debug_baseline() -> Trainer.Config:
-    return _smoke_recipe("debugmodel-baseline")
-
-
-def inkling_loop_s() -> Trainer.Config:
-    """S looped: ~113M total, ~25M active."""
-    return _smoke_recipe("113M-A25M")
-
-
-def inkling_loop_s_plainloop() -> Trainer.Config:
-    """S plain loop (no message gates): ~111M total, ~22M active."""
-    return _smoke_recipe("111M-A22M-plainloop")
-
-
-def inkling_loop_s_baseline() -> Trainer.Config:
-    """S baseline (no loop): ~111M total, ~22M active."""
-    return _smoke_recipe("111M-A22M-baseline")
 
 
 @dataclass(frozen=True, kw_only=True)

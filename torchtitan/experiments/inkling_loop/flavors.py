@@ -334,9 +334,7 @@ def build_model_config(
     flavor: str,
     *,
     parallelism: ParallelismConfig,
-    vocab_size: int | None = None,
 ) -> InklingLoopModel.Config:
-    """``vocab_size`` overrides the flavor's (set it to the tokenizer's size)."""
     if (
         parallelism.tensor_parallel_degree > 1
         or parallelism.pipeline_parallel_degree > 1
@@ -344,7 +342,4 @@ def build_model_config(
         or parallelism.expert_parallel_degree > 1
     ):
         raise ValueError("inkling_loop supports data parallelism (FSDP/DDP) only.")
-    size = MODEL_FLAVORS[flavor]
-    if vocab_size is not None:
-        size = dataclasses.replace(size, vocab_size=vocab_size)
-    return _build(size)
+    return _build(MODEL_FLAVORS[flavor])

@@ -7,7 +7,7 @@ transformer as the baseline.
 | File | Contents |
 | --- | --- |
 | [model.py](model.py) | `InklingLoopModel` (prelude / core / coda), `InklingBlock`, `InklingAttention`, attention residuals, message gates, short convolutions |
-| [flavors.py](flavors.py) | Sizes and `build_model_config(flavor, parallelism=..., vocab_size=...)` |
+| [flavors.py](flavors.py) | Sizes and `build_model_config(flavor, parallelism=...)` |
 | [tests/test_model.py](tests/test_model.py) | GPU tests: flex attention vs a dense reference, train steps |
 | [build_tokenizer.py](build_tokenizer.py) | Trains the byte-level BPE tokenizer on Interplay train shards |
 | [prepare_data.py](prepare_data.py) | Tokenizes Interplay examples once into a document store (train: a fixed op mix by tokens) |
@@ -87,15 +87,6 @@ pretraining (op2-10) those number tokens are rare.
    residual-mix queries and convolution taps.
 
 ## Running
-
-Smoke recipes (Qwen3 test tokenizer, c4_test, 10 steps) are in
-`torchtitan_recipes/models/inkling_loop.py`:
-
-```bash
-NGPU=1 MODULE=torchtitan_recipes.models.inkling_loop CONFIG=inkling_loop_s ./run_train.sh
-# also: inkling_loop_s_plainloop, inkling_loop_s_baseline,
-#       inkling_loop_debug, inkling_loop_debug_baseline
-```
 
 Tests: `pytest torchtitan/experiments/inkling_loop/tests/test_model.py` (GPU).
 
