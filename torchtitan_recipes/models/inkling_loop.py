@@ -17,6 +17,7 @@ Interplay paper's pretraining recipe).
         ./run_train.sh --output-dir /mnt/erl/runs/inkling_loop/<run>
 """
 
+import dataclasses
 import json
 import os
 import re
@@ -46,19 +47,19 @@ from torchtitan.config import DebugConfig, TrainingConfig
 from torchtitan.config.parallelism import ParallelismConfig
 from torchtitan.distributed.activation_remat import FullActivationRematConfig
 from torchtitan.distributed.flex_shard import BucketConfig, ComputeLayout, Owned
+from torchtitan.distributed.local_compile import LocalCompileConfig
 from torchtitan.distributed.parallelism_context import MeshAxisName
 from torchtitan.experiments.inkling_loop import build_model_config
 from torchtitan.experiments.inkling_loop.data import (
     read_manifest,
     TokenizedDocumentSource,
 )
-from torchtitan.experiments.inkling_loop.trainer import InklingLoopTrainer
-from torchtitan.models.common.config_utils import decoder_vocab_size
-from torchtitan.observability.metrics import (
-    MetricsProcessor,
-    TensorBoardLogger,
-    WandBLogger,
+from torchtitan.experiments.inkling_loop.trainer import (
+    InklingLoopMetricsProcessor,
+    InklingLoopTrainer,
 )
+from torchtitan.models.common.config_utils import decoder_vocab_size
+from torchtitan.observability.metrics import TensorBoardLogger, WandBLogger
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -113,8 +114,17 @@ class PretrainSpec:
     min_lr_ratio: float = 0.3
     """Final LR / peak LR (paper: 3e-5 / 1e-4)."""
 
+    # Parallelism
+    parallelism: dict = dataclasses.field(default_factory=dict)
+    """ParallelismConfig fields by name, e.g. {"data_parallel_replicate_degree": 8,
+    "data_parallel_shard_degree": 1}; {}: torchtitan's defaults (FSDP over all
+    GPUs). The model supports data parallelism only (FSDP and/or replicate)."""
+
     # Run
     seed: int = 0
+    compile: bool = True
+    """False: the model's layer code runs uncompiled, so a debugger stops
+    inside it (slower; flex attention stays compiled)."""
     activation_recompute: bool = True
     """Recompute each layer in the backward: less memory, ~1/3 more compute."""
     log_every_steps: int = 10
@@ -223,8 +233,12 @@ def inkling_loop_pretrain() -> InklingLoopTrainer.Config:
         ):
             raise ValueError("train_data and val_data use different tokenizers")
 
-    parallelism = ParallelismConfig()
+    parallelism = ParallelismConfig(**spec.parallelism)
     model_config = build_model_config(spec.flavor, parallelism=parallelism)
+    if not spec.compile:
+        model_config = dataclasses.replace(
+            model_config, local_compile=LocalCompileConfig()
+        )
     steps = spec.num_train_tokens // spec.tokens_per_step
 
     adamw_lr = spec.lr if spec.muon_adamw_lr is None else spec.muon_adamw_lr
@@ -250,9 +264,16 @@ def inkling_loop_pretrain() -> InklingLoopTrainer.Config:
                 global_vocab_size=decoder_vocab_size(model_config),
             ),
         ),
-        metrics=MetricsProcessor.Config(log_freq=spec.log_every_steps, loggers=loggers),
+        metrics=InklingLoopMetricsProcessor.Config(
+            log_freq=spec.log_every_steps, loggers=loggers
+        ),
         dataloader=GrainDataLoader.Config(
-            dataset=_dataset(spec, spec.train_data), seed=spec.seed
+            dataset=_dataset(spec, spec.train_data),
+            seed=spec.seed,
+            # First-fit packing emits its 8 bins together; with the default 2
+            # queued microbatches the GPU waits for every refill (a slow step
+            # every 4 steps at 2 microbatches per step). 16 hides the refill.
+            num_prefetch_microbatches=16,
         ),
         validator=(
             None

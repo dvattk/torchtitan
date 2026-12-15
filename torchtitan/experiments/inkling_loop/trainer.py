@@ -13,6 +13,8 @@
                            data-parallel ranks
     moe_max_load/layers.N  tokens of the busiest expert / mean tokens per
                            expert (1 = balanced), over the step
+    loss_metrics/ppl       exp(training loss), on every log step
+    validation_metrics/ppl exp(validation loss)
 
 Groups: ``layers.N`` (the whole layer) and ``layers.N/<part>`` with part one
 of attention, router, experts, message_gates, residual_mix, norms_convs; and
@@ -22,6 +24,7 @@ output; core layers once per pass: ``layers.N/pass1`` ...) and
 ``final_hidden`` (after the final norm, the LM head's input).
 """
 
+import math
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -30,6 +33,7 @@ import torch
 import torch_remat as remat
 from torch.distributed.tensor import DTensor
 
+from torchtitan.observability.metrics import MetricsProcessor
 from torchtitan.trainer import Trainer
 from torchtitan.training_engine import TrainingEngine
 
@@ -176,6 +180,47 @@ class _ActivationRecorder:
         self._sums_S.zero_()
         self._counts_S.zero_()
         return {f"act_rms/{k}": v for k, v in zip(self._sites, means_S.tolist())}
+
+
+def _ppl(loss: float) -> float:
+    # math.exp overflows above ~709 (a diverged run); log inf instead of crashing.
+    return math.exp(loss) if loss < 700 else math.inf
+
+
+class InklingLoopMetricsProcessor(MetricsProcessor):
+    """MetricsProcessor that also logs perplexity, exp(loss), for training and
+    validation."""
+
+    @dataclass(kw_only=True, slots=True)
+    class Config(MetricsProcessor.Config):
+        pass
+
+    def log(
+        self,
+        step,
+        global_avg_loss,
+        global_max_loss,
+        grad_norm,
+        extra_metrics=None,
+        *,
+        num_flops,
+    ):
+        extra_metrics = {
+            "loss_metrics/ppl": _ppl(global_avg_loss),
+            **(extra_metrics or {}),
+        }
+        super().log(
+            step,
+            global_avg_loss,
+            global_max_loss,
+            grad_norm,
+            extra_metrics,
+            num_flops=num_flops,
+        )
+
+    def log_validation(self, loss, step, extra_metrics=None):
+        extra_metrics = {"validation_metrics/ppl": _ppl(loss), **(extra_metrics or {})}
+        super().log_validation(loss, step, extra_metrics)
 
 
 class InklingLoopTrainer(Trainer):

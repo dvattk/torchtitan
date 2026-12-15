@@ -524,9 +524,11 @@ class InklingBlock(TransformerBlock):
             aux_loss_denominator,
         )
 
-    # One graph per layer structure and call signature (first layer, block
-    # boundary, core layer with or without messages): 12 for the S sizes.
-    @local_compile("inkling_block", batch_invariant=False, recompile_limit=32)
+    # One graph per call signature: number of stacked block states, block
+    # boundary or not, with or without messages, and grad mode (training vs
+    # validation). Measured for 113M-A25M with training and validation: 16
+    # graphs here, 36 in _after_attention.
+    @local_compile("inkling_block", batch_invariant=False, recompile_limit=64)
     def _before_attention(
         self,
         h_TD: torch.Tensor,
@@ -560,7 +562,7 @@ class InklingBlock(TransformerBlock):
         )
         return q_in_TD, attention_inputs
 
-    @local_compile("inkling_block", batch_invariant=False, recompile_limit=32)
+    @local_compile("inkling_block", batch_invariant=False, recompile_limit=64)
     def _after_attention(
         self,
         out_THK: torch.Tensor,
