@@ -127,6 +127,3 @@ Tests: `pytest torchtitan/experiments/inkling_loop/tests/test_model.py` (GPU).
 - Expert balance bias: updated with the DeepSeek-V3 sign rule
   (`load_balance_coeff = 1e-3`); Inkling's update rule is not published.
 - Not implemented: the multi-token-prediction drafter and the KV cache.
-
-Relation to `experiments/looped_moe`: that experiment loops the whole Qwen3-MoE
-stack. This one loops only the middle group, with Inkling's layer design.
