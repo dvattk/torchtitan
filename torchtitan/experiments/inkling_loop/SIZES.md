@@ -34,6 +34,11 @@ sink, conv weights) and the embeddings in "active"; expect them ~2-4M higher.
 | M′ | ~706M | 111M | ~711M | 116M | 228M |
 | L | ~1.41B | 223M | ~1.42B | 232M | 455M |
 
+Measured plain-loop / baseline flavors (`flavors.py`; total, active, compute
+per token of the plain loop): M `475M-A78M` 475M, 78M, 154M; M′ `711M-A116M`
+711M, 116M, 230M; L `1.4B-A230M` 1.42B, 230M, 459M. Any size field can also be
+set per run (`PretrainSpec.model`).
+
 The plain loop (no message gates, see README.md) has the baseline's weights
 and runs the core 3 times: S plain loop = 111M total, 22M active, 43M
 compute / token.

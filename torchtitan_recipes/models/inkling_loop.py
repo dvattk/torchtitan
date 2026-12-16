@@ -69,6 +69,9 @@ class PretrainSpec:
 
     flavor: str
     """A flavor of torchtitan/experiments/inkling_loop/flavors.py."""
+    model: dict = dataclasses.field(default_factory=dict)
+    """Model size fields (flavors._Size) replacing the flavor's values, e.g.
+    {"dim": 1024, "core": [4, 12]}; {}: the flavor as is."""
     train_data: str
     """Store written by prepare_data.py; its tokenizer is the run's tokenizer."""
     num_train_tokens: int
@@ -234,7 +237,9 @@ def inkling_loop_pretrain() -> InklingLoopTrainer.Config:
             raise ValueError("train_data and val_data use different tokenizers")
 
     parallelism = ParallelismConfig(**spec.parallelism)
-    model_config = build_model_config(spec.flavor, parallelism=parallelism)
+    model_config = build_model_config(
+        spec.flavor, parallelism=parallelism, size_overrides=spec.model
+    )
     if not spec.compile:
         model_config = dataclasses.replace(
             model_config, local_compile=LocalCompileConfig()

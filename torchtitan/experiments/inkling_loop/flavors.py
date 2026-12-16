@@ -304,6 +304,25 @@ _S = _Size(
     core=(2, 6),
 )
 
+# M, M' and L of SIZES.md: d=768, 64 experts / top-8 of width d/2, so the
+# active MoE width equals a dense 4d FFN. They differ only in depth.
+_M = _Size(
+    dim=768,
+    num_layers=8,
+    layers_per_block=2,
+    n_heads=12,
+    n_kv_heads=4,
+    head_dim=64,
+    num_experts=64,
+    top_k=8,
+    expert_dim=384,
+    vocab_size=1536,
+    max_context_length=2048,
+    core=(2, 6),
+)
+_M_DEEP = dataclasses.replace(_M, num_layers=12, layers_per_block=3, core=(3, 9))
+_L = dataclasses.replace(_M, num_layers=24, layers_per_block=6, core=(6, 18))
+
 _DEBUG = _Size(
     dim=128,
     num_layers=4,
@@ -327,6 +346,12 @@ MODEL_FLAVORS: dict[str, _Size] = {
     # Same weights as the baseline, core run 3 times as h = core(h).
     "111M-A22M-plainloop": dataclasses.replace(_S, gate_rank=None),
     "111M-A22M-baseline": dataclasses.replace(_S, core=None),
+    "475M-A78M-plainloop": dataclasses.replace(_M, gate_rank=None),
+    "475M-A78M-baseline": dataclasses.replace(_M, core=None),
+    "711M-A116M-plainloop": dataclasses.replace(_M_DEEP, gate_rank=None),
+    "711M-A116M-baseline": dataclasses.replace(_M_DEEP, core=None),
+    "1.4B-A230M-plainloop": dataclasses.replace(_L, gate_rank=None),
+    "1.4B-A230M-baseline": dataclasses.replace(_L, core=None),
 }
 
 
@@ -334,7 +359,10 @@ def build_model_config(
     flavor: str,
     *,
     parallelism: ParallelismConfig,
+    size_overrides: dict | None = None,
 ) -> InklingLoopModel.Config:
+    """``size_overrides``: ``_Size`` fields by name that replace the flavor's
+    values, e.g. ``{"dim": 1024, "core": [4, 12]}``."""
     if (
         parallelism.tensor_parallel_degree > 1
         or parallelism.pipeline_parallel_degree > 1
@@ -342,4 +370,13 @@ def build_model_config(
         or parallelism.expert_parallel_degree > 1
     ):
         raise ValueError("inkling_loop supports data parallelism (FSDP/DDP) only.")
-    return _build(MODEL_FLAVORS[flavor])
+    size = MODEL_FLAVORS[flavor]
+    if size_overrides:
+        unknown = set(size_overrides) - {f.name for f in dataclasses.fields(_Size)}
+        if unknown:
+            raise ValueError(f"Unknown model size fields: {sorted(unknown)}")
+        overrides = dict(size_overrides)
+        if overrides.get("core") is not None:  # JSON gives a list
+            overrides["core"] = tuple(overrides["core"])
+        size = dataclasses.replace(size, **overrides)
+    return _build(size)
