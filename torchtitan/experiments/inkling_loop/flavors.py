@@ -69,8 +69,8 @@ class _Size:
     gate_rank: int | None = 64
     """Message-gate bottleneck. ``None``: plain loop, no messages or gates."""
     parallel_core_blocks: bool = False
-    """Ablation: the core's blocks run side by side, combined by a learned
-    attention-residual mix (``LoopConfig.parallel_combine``)."""
+    """Ablation: the core's blocks run side by side; the next pass reads each
+    block's output (``LoopConfig.parallel_blocks``)."""
 
 
 # Inkling 2 Mini values that do not scale with size.
@@ -255,9 +255,7 @@ def _build(s: _Size) -> InklingLoopModel.Config:
             core_start=s.core[0],
             core_end=s.core[1],
             num_passes=s.num_passes,
-            parallel_combine=(
-                _attention_residual(s.dim, 1) if s.parallel_core_blocks else None
-            ),
+            parallel_blocks=s.parallel_core_blocks,
             message_input=(
                 _attention_residual(s.dim, 4 * (s.core[1] - s.core[0]))
                 if s.gate_rank is not None

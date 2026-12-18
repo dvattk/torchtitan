@@ -29,8 +29,8 @@ no loop (baseline):     prelude -> block 1 -> block 2 -> coda
 loop, sequential        prelude -> [ block 1 -> block 2 ] x3 -> coda
 (default):
 
-loop, parallel          prelude -> [ block 1 -+               ] x3 -> coda
-(ablation):                        [ block 2 -+-> mix(b1, b2) ]
+loop, parallel          prelude -> [ block 1 -> b1 ] x3 -> coda
+(ablation):                        [ block 2 -> b2 ]     (next pass reads b1 and b2)
 ```
 
 - block 1 = L2-L3, block 2 = L4-L5 (S). The loop reuses the same weights every pass.
@@ -86,13 +86,13 @@ This replaces the usual `x = x + layer(x)`.
 
 | Step | Stack | Output |
 | --- | --- | --- |
-| pass 1 | both blocks read `[e, h_pre]`; then push `b1`, `b2` | `mix(b1, b2)` |
-| pass 2, 3 | both blocks read `[e, previous pass output]`; then push `b1`, `b2` | `mix(b1, b2)` |
-| coda L6-L7 | `[e, pass-2 output, b1, b2]`, then the pass-3 output | logits |
+| pass 1 | both blocks read `[e, h_pre]` | `b1`, `b2` |
+| pass 2, 3 | both blocks read `[e, b1, b2]` of the previous pass | `b1`, `b2` |
+| coda L6-L7 | `[e, b1, b2]` of pass 3 | logits |
 
-- Block 2 does not see block 1.
-- `b1` and `b2` are separate stack entries, so the coda can weight them
-  separately.
+- Within a pass, block 2 does not see block 1.
+- The next pass gets `b1` and `b2` as separate stack entries, so each of its
+  sublayers picks its own mix of them.
 
 ## Gated loop (not used by default)
 

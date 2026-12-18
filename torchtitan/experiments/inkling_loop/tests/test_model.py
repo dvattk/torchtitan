@@ -147,10 +147,9 @@ class TestInklingLoop(unittest.TestCase):
         self.assertFalse(hasattr(model.layers["1"], "q_message_gate"))
 
     def test_parallel_core_train_step(self):
-        # Both core blocks (layers 1 and 2) run from the pass input and, with
-        # the combining mix, get gradients; the gated loop rejects the option.
-        model = self._train_step("debugmodel-plainloop", {"parallel_core_blocks": True})
-        self.assertGreater(model.parallel_combine.query_ND.grad.abs().sum().item(), 0)
+        # Both core blocks (layers 1 and 2) run side by side and get gradients;
+        # the gated loop rejects the option.
+        self._train_step("debugmodel-plainloop", {"parallel_core_blocks": True})
         with self.assertRaises(ValueError):
             _build("debugmodel", {"parallel_core_blocks": True})
 

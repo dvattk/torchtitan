@@ -626,13 +626,13 @@ class InklingLoopModel(Decoder):
         ``None``: plain loop without messages or message gates. Pass ``p + 1``
         starts from pass ``p``'s output (``h = core(h)``) on the prelude's
         block-state stack."""
-        parallel_combine: AttentionResidual.Config | None = None
-        """Depth-vs-width ablation (plain loop only); ``None``: the core's
-        attention-residual blocks run one after the other. Set: they run side
-        by side, every block from the pass input on the same stack. Each
-        block's output is pushed onto the stack, and the pass output is this
-        learned mix (one query) of the block outputs. Same weights and FLOPs
-        as sequential (plus one query), but each pass is one block deep."""
+        parallel_blocks: bool = False
+        """Depth-vs-width ablation (plain loop only). The core's attention-
+        residual blocks run side by side instead of one after the other, all
+        reading the same stack. The next pass (and the coda) reads every block
+        output as its own stack entry, so each sublayer's attention residual
+        picks its own mix of them. Same weights and FLOPs as sequential, but
+        each pass is one block deep."""
 
     @dataclass(kw_only=True, slots=True)
     class Config(Decoder.Config):
@@ -656,17 +656,15 @@ class InklingLoopModel(Decoder):
                 raise ValueError("A looped model needs num_passes >= 2.")
             if not self.layers[loop.core_start].is_block_boundary:
                 raise ValueError("The core must start at a block boundary.")
-            if loop.parallel_combine is not None:
+            if loop.parallel_blocks:
                 if loop.message_input is not None:
-                    raise ValueError("parallel_combine needs the plain loop.")
-                if loop.parallel_combine.num_queries != 1:
-                    raise ValueError("parallel_combine needs one query.")
+                    raise ValueError("parallel_blocks needs the plain loop.")
                 core_layers = self.layers[loop.core_start : loop.core_end]
                 if sum(layer.is_block_boundary for layer in core_layers) < 2:
-                    raise ValueError("parallel_combine needs >= 2 core blocks.")
+                    raise ValueError("parallel_blocks needs >= 2 core blocks.")
                 if not self.layers[loop.core_end].is_block_boundary:
                     raise ValueError(
-                        "parallel_combine: the core must end at a block boundary."
+                        "parallel_blocks: the core must end at a block boundary."
                     )
             has_messages = loop.message_input is not None
             num_core = loop.core_end - loop.core_start
@@ -732,11 +730,6 @@ class InklingLoopModel(Decoder):
             if config.loop is not None and config.loop.message_input is not None
             else None
         )
-        self.parallel_combine = (
-            config.loop.parallel_combine.build()
-            if config.loop is not None and config.loop.parallel_combine is not None
-            else None
-        )
 
     @classmethod
     def _register_optimizer_hooks(
@@ -783,7 +776,7 @@ class InklingLoopModel(Decoder):
             h_TD = new_h_TD
         return h_TD, block_states
 
-    def _run_parallel_core(
+    def _run_parallel_blocks(
         self,
         layer_ids: range,
         h_TD: torch.Tensor,
@@ -791,17 +784,14 @@ class InklingLoopModel(Decoder):
         attention_metadata,
         positions_T: torch.Tensor,
         **kwargs,
-    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
-        """``LoopConfig.parallel_combine``: each attention-residual block of
-        ``layer_ids`` runs on its own from ``h_TD`` and ``block_states``. Returns
-        the learned mix of the block outputs, and the stack the blocks share
-        (``block_states`` plus ``h_TD``, pushed at the block start) with every
-        block output pushed on it.
+    ) -> list[torch.Tensor]:
+        """``LoopConfig.parallel_blocks``: each attention-residual block of
+        ``layer_ids`` runs on its own from ``h_TD`` and ``block_states``.
+        Returns the block outputs.
 
             sequential:  h -> block 1 -> block 2 -> out
-            parallel:    h -> block 1 -> b1 -+
-                         h -> block 2 -> b2 -+-> mix(b1, b2) -> out
-                         stack after: [..., h, b1, b2]
+            parallel:    h -> block 1 -> b1
+                         h -> block 2 -> b2
         """
         blocks, start = [], layer_ids.start
         for i in layer_ids[1:]:
@@ -809,15 +799,12 @@ class InklingLoopModel(Decoder):
                 blocks.append(range(start, i))
                 start = i
         blocks.append(range(start, layer_ids.stop))
-        assert self.parallel_combine is not None
-        outputs = []
-        for block in blocks:
-            block_out_TD, shared_states = self._run_layers(
+        return [
+            self._run_layers(
                 block, h_TD, block_states, attention_metadata, positions_T, **kwargs
-            )
-            outputs.append(block_out_TD)
-        out_TD = self.parallel_combine(outputs).squeeze(-2).to(h_TD.dtype)
-        return out_TD, [*shared_states, *outputs]
+            )[0]
+            for block in blocks
+        ]
 
     def forward_embeddings(
         self,
@@ -860,32 +847,37 @@ class InklingLoopModel(Decoder):
             )
             prelude_h_TD, prelude_states = h_TD, block_states
             num_prelude_states = len(prelude_states)
-            run_core = (
-                self._run_layers
-                if loop.parallel_combine is None
-                else self._run_parallel_core
-            )
-            h_TD, block_states = run_core(
-                core, h_TD, block_states, metadata, positions, **kwargs
-            )
-            for _ in range(1, loop.num_passes):
-                if self.message_input is None:
-                    # Plain loop: continue from the previous pass's output.
-                    h_TD, block_states = run_core(
+            if loop.parallel_blocks:
+                # Pass 1 reads [e, h_pre]. Every later pass, and the coda, reads
+                # [e, b1, b2] of the pass before: b2 as the current state, which
+                # its first layer pushes, the others on the stack.
+                for _ in range(loop.num_passes):
+                    outputs = self._run_parallel_blocks(
+                        core, h_TD, block_states, metadata, positions, **kwargs
+                    )
+                    h_TD, block_states = outputs[-1], [*prelude_states, *outputs[:-1]]
+            elif self.message_input is None:
+                # Plain loop: each pass continues from the previous pass's output.
+                for _ in range(loop.num_passes):
+                    h_TD, block_states = self._run_layers(
                         core, h_TD, prelude_states, metadata, positions, **kwargs
                     )
-                    continue
-                # Skip the first state pushed in the core: it is the prelude output.
-                previous_pass = (block_states[num_prelude_states + 1 :], h_TD)
+            else:
                 h_TD, block_states = self._run_layers(
-                    core,
-                    prelude_h_TD,
-                    prelude_states,
-                    metadata,
-                    positions,
-                    previous_pass=previous_pass,
-                    **kwargs,
+                    core, h_TD, prelude_states, metadata, positions, **kwargs
                 )
+                for _ in range(1, loop.num_passes):
+                    # Skip the first state pushed in the core: the prelude output.
+                    previous_pass = (block_states[num_prelude_states + 1 :], h_TD)
+                    h_TD, block_states = self._run_layers(
+                        core,
+                        prelude_h_TD,
+                        prelude_states,
+                        metadata,
+                        positions,
+                        previous_pass=previous_pass,
+                        **kwargs,
+                    )
             h_TD, block_states = self._run_layers(
                 range(loop.core_end, num_layers),
                 h_TD,
