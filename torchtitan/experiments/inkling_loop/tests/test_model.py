@@ -30,8 +30,10 @@ def _packed_positions(doc_lengths: list[int]) -> torch.Tensor:
     return torch.cat([torch.arange(n) for n in doc_lengths]).to(_DEVICE)
 
 
-def _build(flavor: str):
-    config = build_model_config(flavor, parallelism=ParallelismConfig())
+def _build(flavor: str, size_overrides: dict | None = None):
+    config = build_model_config(
+        flavor, parallelism=ParallelismConfig(), size_overrides=size_overrides
+    )
     with torch.device(_DEVICE):
         model = config.build()
     model.init_states(buffer_device=torch.device(_DEVICE))
@@ -116,8 +118,8 @@ class TestInklingLoop(unittest.TestCase):
         for g, rg in zip(grads, ref_grads):
             torch.testing.assert_close(g, rg, atol=2e-3, rtol=2e-3)
 
-    def _train_step(self, flavor: str):
-        config, model = _build(flavor)
+    def _train_step(self, flavor: str, size_overrides: dict | None = None):
+        config, model = _build(flavor, size_overrides)
         positions = _packed_positions([300, 212])
         tokens = torch.randint(0, config.vocab_size, (512,), device=_DEVICE)
         metadata = model._get_attention_metadata(positions=positions)
@@ -143,6 +145,14 @@ class TestInklingLoop(unittest.TestCase):
         model = self._train_step("debugmodel-plainloop")
         self.assertIsNone(model.message_input)
         self.assertFalse(hasattr(model.layers["1"], "q_message_gate"))
+
+    def test_parallel_core_train_step(self):
+        # Both core blocks (layers 1 and 2) run from the pass input and, with
+        # the combining mix, get gradients; the gated loop rejects the option.
+        model = self._train_step("debugmodel-plainloop", {"parallel_core_blocks": True})
+        self.assertGreater(model.parallel_combine.query_ND.grad.abs().sum().item(), 0)
+        with self.assertRaises(ValueError):
+            _build("debugmodel", {"parallel_core_blocks": True})
 
     def test_baseline_train_step(self):
         model = self._train_step("debugmodel-baseline")
